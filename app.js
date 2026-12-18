@@ -260,6 +260,8 @@
   }
   function eventIds(e) { return e.instrument_ids || (e.instrument_id ? [e.instrument_id] : []); }
   // dati incompleti (es. una notizia senza titoli collegati) vanno ignorati, mai bloccare la pagina
+  // notizie in versione leggera (news_app.json); news.json resta come riserva finché il primo aggiornamento non la crea
+  function loadNews() { return load("news_app.json").catch(function () { return load("news.json"); }); }
   function newsIds(n) { return n && Array.isArray(n.instrument_ids) ? n.instrument_ids : []; }
   function byDate(a, b) { return (b.published_at || "").localeCompare(a.published_at || ""); }
   function chg(v) { return h("span", { class: "chg " + L.trend(v) }, L.fmtPct(v)); }
@@ -643,7 +645,7 @@
 
   function pageDetail(id) {
     var base = "analysis/" + id + "/";
-    return Promise.all([load("overview.json"), load("quotes/" + id + ".json"), load(base + "latest.json"), load("news.json"),
+    return Promise.all([load("overview.json"), load("quotes/" + id + ".json"), load(base + "latest.json"), loadNews(),
       load("events.json")]).then(function (r) {
       var inst = (((r[0] || {}).instruments) || []).filter(function (x) { return x.id === id; })[0];
       return livePrices(inst ? [inst.isin] : []).then(function (lp) { return r.concat([inst, lp]); });
@@ -696,7 +698,7 @@
   }
 
   function pageNews() {
-    return Promise.all([load("news.json"), load("overview.json"), load("market_brief.json").catch(function () { return null; })]).then(function (r) {
+    return Promise.all([loadNews(), load("overview.json"), load("market_brief.json").catch(function () { return null; })]).then(function (r) {
       var nm = r[0] || { items: [] };
       var names = nameMap(r[1]);
       var ids = Object.keys(names);
