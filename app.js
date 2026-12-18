@@ -600,18 +600,7 @@
     return s;
   }
 
-  // Movimento atteso a 2 settimane: fascia in cui il prezzo è rimasto 7 volte su 10 in situazioni simili
-  function rangeBlock(p, price, currency) {
-    var lo = p.movimento[0], hi = p.movimento[1], span = Math.max(hi - lo, 0.1);
-    var zero = Math.min(Math.max(-lo / span * 100, 0), 100);
-    var prices = typeof price === "number" ? L.fmtPrice(price * (1 + lo / 100), currency) + " – " + L.fmtPrice(price * (1 + hi / 100), currency) : null;
-    return h("div", { class: "keys range" }, h("div", { class: "label" }, "Movimento atteso in 2 settimane"),
-      h("div", { class: "r-val" }, "da " + L.fmtPct(lo) + " a " + L.fmtPct(hi)),
-      h("div", { class: "r-bar", "aria-hidden": "true" }, h("i", { class: "r-down", style: "width:" + zero + "%" }), h("i", { class: "r-up", style: "width:" + (100 - zero) + "%" })),
-      h("p", { class: "tiny muted" }, [prices, "7 volte su 10 è rimasto in questa fascia"].filter(Boolean).join(" · ")));
-  }
-
-  function forecastCard(rec, events, currency) {
+  function forecastCard(rec, events) {
     var s = section("Previsione");
     var p = (rec && rec.analysis && rec.analysis.prospettive) || {};
     var sc = p.scenari || {};
@@ -628,14 +617,7 @@
             h("span", { class: "meter", "aria-hidden": "true" }, [1, 2, 3].map(function (i) { return h("i", { class: i <= lvl ? "on" : "" }); })),
             h("span", { class: "tiny muted" }, [d && SICUREZZA[p.fiducia], d && p.affidabilita != null ? "affidabilità " + Math.round(p.affidabilita * 100) + "%" : null,
               p.orizzonte].filter(Boolean).join(" · "))))));
-      if (d && p.movimento) s.body.appendChild(rangeBlock(p, rec.price_at_analysis, currency));
       if (p.spiegazione) s.body.appendChild(h("p", { class: "small" }, p.spiegazione));
-      if (d && p.affidabilita != null && p.situazione != null) {
-        s.body.appendChild(h("p", { class: "tiny muted" }, "Affidabilità: previsioni come questa, provate sugli anni dal " + (p.storico_dal || 2018)
-          + ", sono state giuste " + Math.round(p.affidabilita * 100) + " volte su 100."
-          + (p.situazione ? " Situazione: " + p.situazione + "." : "")
-          + (p.gemini_direzione && p.gemini_direzione !== p.direzione ? " Gemini, dalle notizie, propende per il " + p.gemini_direzione + ": finora questo parere ha indovinato meno spesso." : "")));
-      }
       if (p.fattori_chiave && p.fattori_chiave.length) {
         s.body.appendChild(h("div", { class: "keys" }, h("div", { class: "label" }, "Dipende soprattutto da"),
           h("ul", null, p.fattori_chiave.map(function (f) { return h("li", null, f.testo); }))));
@@ -679,7 +661,7 @@
           pricesAction({ components: ["prices", "funds", "events", "news", "analysis"], instrument: id }))];
       out.push(trendCard(q, a));
       out.push(briefCard(rec));
-      out.push(forecastCard(rec, events, q && q.currency));
+      out.push(forecastCard(rec, events));
       var ns = section("Titoli delle notizie");
       if (news.length) {
         news.slice(0, 6).forEach(function (n) { ns.body.appendChild(newsItem(n, { forId: id })); });
@@ -764,7 +746,6 @@
         : "Ancora nessuna previsione verificata: la prima verifica arriva " + s.horizon_days + " giorni dopo la previsione. In attesa: " + s.pending + "."));
       if (!s.all.totale) return;
       if (s.new_method && s.new_method.totale) body.appendChild(h("p", { class: "small" }, "Con il metodo dei casi simili: giuste " + pct(s.new_method) + "."));
-      if (s.in_range && s.in_range.totale) body.appendChild(h("p", { class: "small" }, "Movimento rimasto nella fascia attesa: " + pct(s.in_range) + " (atteso: 7 su 10)."));
       body.appendChild(h("p", { class: "tiny muted" }, "Per sicurezza della previsione"));
       body.appendChild(h("table", { class: "kv small" }, [["alta", "Più sicura"], ["media", "Abbastanza sicura"], ["bassa", "Incerta"]].map(function (c) {
         return h("tr", null, h("th", null, c[1]), h("td", null, pct(s.by_confidence[c[0]])));
@@ -789,18 +770,14 @@
     Promise.all([load("study/model.json").catch(function () { return null; }), load("track_record.json").catch(function () { return null; })]).then(function (r) {
       var m = r[0], s = r[1] && r[1].summary;
       if (!m || !m.gruppi) { body.appendChild(h("p", { class: "small muted" }, "Disponibile dopo il prossimo aggiornamento delle previsioni.")); return; }
-      body.appendChild(h("p", { class: "small" }, "Direzione, affidabilità e movimento atteso vengono da ciò che è successo davvero dal " + m.dal
-        + " su " + m.titoli + " titoli e fondi, in situazioni simili: tendenza del titolo (sopra o sotto la media di 200 sedute), "
-        + "oscillazioni (nella norma o forti) e mercato mondiale in forte calo (−15% dal massimo dell'anno). "
-        + "Gli altri dati tecnici provati (medie a 50 sedute, slancio, RSI) non hanno battuto la regola «sempre rialzo»: non si usano. "
-        + "Gemini spiega la situazione con le notizie, ma non decide la direzione."));
+      body.appendChild(h("p", { class: "small" }, "Direzione e affidabilità vengono da ciò che è successo dal " + m.dal
+        + " in situazioni simili, su " + m.titoli + " titoli e fondi. Gemini spiega con le notizie, ma non decide."));
       function pc(x) { return x ? Math.round(x.reale) + "%" : "—"; }
       [["azione", "Azioni"], ["etf", "ETF"]].forEach(function (g) {
         var v = (m.verifica || {})[g[0]];
         if (!v) return;
         body.appendChild(h("p", { class: "tiny muted" }, g[1] + ": prova sugli anni passati, ogni anno con le sole regole imparate prima"));
-        var rows = [["Direzione giusta", pc(v.indovina) + " (regola «sempre rialzo»: " + pc(v.sempre_rialzo) + ")"],
-          ["Nella fascia di movimento", pc(v.nella_fascia) + " (atteso: 70%)"]];
+        var rows = [["Direzione giusta", pc(v.indovina) + " (regola «sempre rialzo»: " + pc(v.sempre_rialzo) + ")"]];
         ["affidabilita 50-55%", "affidabilita 55-62%", "affidabilita 62% e oltre"].forEach(function (k) {
           if (v[k]) rows.push(["Dichiarata " + k.replace("affidabilita ", ""), "giusta il " + pc(v[k])]);
         });
