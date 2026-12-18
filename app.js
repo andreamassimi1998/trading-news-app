@@ -600,7 +600,18 @@
     return s;
   }
 
-  function forecastCard(rec, events) {
+  // Movimento atteso a 2 settimane: fascia in cui il prezzo è rimasto 7 volte su 10 in situazioni simili
+  function rangeBlock(p, price, currency) {
+    var lo = p.movimento[0], hi = p.movimento[1], span = Math.max(hi - lo, 0.1);
+    var zero = Math.min(Math.max(-lo / span * 100, 0), 100);
+    var prices = typeof price === "number" ? L.fmtPrice(price * (1 + lo / 100), currency) + " – " + L.fmtPrice(price * (1 + hi / 100), currency) : null;
+    return h("div", { class: "keys range" }, h("div", { class: "label" }, "Movimento atteso in 2 settimane"),
+      h("div", { class: "r-val" }, "da " + L.fmtPct(lo) + " a " + L.fmtPct(hi)),
+      h("div", { class: "r-bar", "aria-hidden": "true" }, h("i", { class: "r-down", style: "width:" + zero + "%" }), h("i", { class: "r-up", style: "width:" + (100 - zero) + "%" })),
+      h("p", { class: "tiny muted" }, [prices, "7 volte su 10 è rimasto in questa fascia"].filter(Boolean).join(" · ")));
+  }
+
+  function forecastCard(rec, events, currency) {
     var s = section("Previsione");
     var p = (rec && rec.analysis && rec.analysis.prospettive) || {};
     var sc = p.scenari || {};
@@ -617,7 +628,14 @@
             h("span", { class: "meter", "aria-hidden": "true" }, [1, 2, 3].map(function (i) { return h("i", { class: i <= lvl ? "on" : "" }); })),
             h("span", { class: "tiny muted" }, [d && SICUREZZA[p.fiducia], d && p.affidabilita != null ? "affidabilità " + Math.round(p.affidabilita * 100) + "%" : null,
               p.orizzonte].filter(Boolean).join(" · "))))));
+      if (d && p.movimento) s.body.appendChild(rangeBlock(p, rec.price_at_analysis, currency));
       if (p.spiegazione) s.body.appendChild(h("p", { class: "small" }, p.spiegazione));
+      if (d && p.affidabilita != null && p.situazione != null) {
+        s.body.appendChild(h("p", { class: "tiny muted" }, "Affidabilità: previsioni come questa, provate sugli anni dal " + (p.storico_dal || 2018)
+          + ", sono state giuste " + Math.round(p.affidabilita * 100) + " volte su 100."
+          + (p.situazione ? " Situazione: " + p.situazione + "." : "")
+          + (p.gemini_direzione && p.gemini_direzione !== p.direzione ? " Gemini, dalle notizie, propende per il " + p.gemini_direzione + ": finora questo parere ha indovinato meno spesso." : "")));
+      }
       if (p.fattori_chiave && p.fattori_chiave.length) {
         s.body.appendChild(h("div", { class: "keys" }, h("div", { class: "label" }, "Dipende soprattutto da"),
           h("ul", null, p.fattori_chiave.map(function (f) { return h("li", null, f.testo); }))));
@@ -661,7 +679,7 @@
           pricesAction({ components: ["prices", "funds", "events", "news", "analysis"], instrument: id }))];
       out.push(trendCard(q, a));
       out.push(briefCard(rec));
-      out.push(forecastCard(rec, events));
+      out.push(forecastCard(rec, events, q && q.currency));
       var ns = section("Titoli delle notizie");
       if (news.length) {
         news.slice(0, 6).forEach(function (n) { ns.body.appendChild(newsItem(n, { forId: id })); });
@@ -745,6 +763,8 @@
         ? "Giuste " + pct(s.all) + ", verificate dopo " + s.horizon_days + " giorni. In attesa di verifica: " + s.pending + "."
         : "Ancora nessuna previsione verificata: la prima verifica arriva " + s.horizon_days + " giorni dopo la previsione. In attesa: " + s.pending + "."));
       if (!s.all.totale) return;
+      if (s.new_method && s.new_method.totale) body.appendChild(h("p", { class: "small" }, "Con il metodo dei casi simili: giuste " + pct(s.new_method) + "."));
+      if (s.in_range && s.in_range.totale) body.appendChild(h("p", { class: "small" }, "Movimento rimasto nella fascia attesa: " + pct(s.in_range) + " (atteso: 7 su 10)."));
       body.appendChild(h("p", { class: "tiny muted" }, "Per sicurezza della previsione"));
       body.appendChild(h("table", { class: "kv small" }, [["alta", "Più sicura"], ["media", "Abbastanza sicura"], ["bassa", "Incerta"]].map(function (c) {
         return h("tr", null, h("th", null, c[1]), h("td", null, pct(s.by_confidence[c[0]])));
@@ -763,26 +783,38 @@
     return body;
   }
 
-  // Quanto spesso ogni dato ha indovinato la direzione a 2 settimane (data/factor_model.json, calcolato senza AI)
+  // Su cosa si basano le previsioni (data/study/model.json): lo studio sugli anni passati e la sua verifica «in avanti»
   function factorsSection() {
     var body = h("div");
-    load("factor_model.json").catch(function () { return null; }).then(function (m) {
-      var r = m && m.riepilogo;
-      if (!r) { body.appendChild(h("p", { class: "small muted" }, "Disponibile dopo il prossimo aggiornamento delle previsioni.")); return; }
-      body.appendChild(h("p", { class: "small" }, "Quante volte ogni dato ha indovinato la direzione a 2 settimane. "
-        + "Vicino al 50% = non serve (pesa zero); i dati delle notizie e di Gemini imparano dalle previsioni verificate."));
+    Promise.all([load("study/model.json").catch(function () { return null; }), load("track_record.json").catch(function () { return null; })]).then(function (r) {
+      var m = r[0], s = r[1] && r[1].summary;
+      if (!m || !m.gruppi) { body.appendChild(h("p", { class: "small muted" }, "Disponibile dopo il prossimo aggiornamento delle previsioni.")); return; }
+      body.appendChild(h("p", { class: "small" }, "Direzione, affidabilità e movimento atteso vengono da ciò che è successo davvero dal " + m.dal
+        + " su " + m.titoli + " titoli e fondi, in situazioni simili: tendenza del titolo (sopra o sotto la media di 200 sedute), "
+        + "oscillazioni (nella norma o forti) e mercato mondiale in forte calo (−15% dal massimo dell'anno). "
+        + "Gli altri dati tecnici provati (medie a 50 sedute, slancio, RSI) non hanno battuto la regola «sempre rialzo»: non si usano. "
+        + "Gemini spiega la situazione con le notizie, ma non decide la direzione."));
+      function pc(x) { return x ? Math.round(x.reale) + "%" : "—"; }
       [["azione", "Azioni"], ["etf", "ETF"]].forEach(function (g) {
-        var x = r[g[0]];
-        if (!x) return;
-        var keys = Object.keys(x.fattori).sort(function (a, b) { return Math.abs(x.fattori[b].indovina - 0.5) - Math.abs(x.fattori[a].indovina - 0.5); });
-        body.appendChild(h("p", { class: "tiny muted" }, g[1]));
-        var rows = keys.map(function (k) {
-          var f = x.fattori[k];
-          return h("tr", null, h("th", null, f.nome), h("td", null, Math.round(f.indovina * 100) + "%"));
+        var v = (m.verifica || {})[g[0]];
+        if (!v) return;
+        body.appendChild(h("p", { class: "tiny muted" }, g[1] + ": prova sugli anni passati, ogni anno con le sole regole imparate prima"));
+        var rows = [["Direzione giusta", pc(v.indovina) + " (regola «sempre rialzo»: " + pc(v.sempre_rialzo) + ")"],
+          ["Nella fascia di movimento", pc(v.nella_fascia) + " (atteso: 70%)"]];
+        ["affidabilita 50-55%", "affidabilita 55-62%", "affidabilita 62% e oltre"].forEach(function (k) {
+          if (v[k]) rows.push(["Dichiarata " + k.replace("affidabilita ", ""), "giusta il " + pc(v[k])]);
         });
-        if (!x.fattori.notizie) rows.push(h("tr", null, h("th", null, "Tono delle notizie"), h("td", { class: "muted" }, "in apprendimento")));
-        body.appendChild(h("table", { class: "kv small" }, rows));
+        body.appendChild(h("table", { class: "kv small" }, rows.map(function (x) { return h("tr", null, h("th", null, x[0]), h("td", null, x[1])); })));
       });
+      var bv = s && s.by_vote;
+      if (bv) {
+        function sc(x) { return x && x.totale ? Math.round(x.giuste / x.totale * 100) + "% su " + x.totale : "in misurazione"; }
+        body.appendChild(h("p", { class: "tiny muted" }, "Misurati sulle previsioni verificate (non decidono)"));
+        body.appendChild(h("table", { class: "kv small" }, [["Parere di Gemini", sc(bv.gemini)], ["Tono delle notizie", sc(bv.notizie)]].map(function (x) {
+          return h("tr", null, h("th", null, x[0]), h("td", null, x[1]));
+        })));
+      }
+      body.appendChild(h("p", { class: "tiny muted" }, "Studio del " + L.fmtDay(m.generato) + ", si rifà ogni settimana. Il passato non garantisce il futuro."));
     });
     return body;
   }
@@ -813,7 +845,7 @@
       out.push(h("p", { class: "small" }, modeTxt));
 
       var comps = (status && status.components) || {};
-      var NAMES = { prices: "Prezzi", events: "Eventi", funds: "Dati ETF", news: "Notizie", market: "Oggi sui mercati", translations: "Traduzioni", analysis: "Previsioni" };
+      var NAMES = { prices: "Prezzi", events: "Eventi", funds: "Dati ETF", news: "Notizie", market: "Oggi sui mercati", translations: "Traduzioni", study: "Studio sugli anni passati", analysis: "Previsioni" };
       var STATES = { ok: "OK", partial: "Parziale", error: "Errore", skipped: "Saltato", waiting: "In attesa" };
       var stTable = h("table", { class: "kv small" }, Object.keys(NAMES).map(function (k) {
         var c = comps[k];
@@ -822,7 +854,7 @@
           h("td", null, c ? (c.message || "") + " · ultimo successo " + (c.last_success ? L.fmtDate(c.last_success) : "mai") : "mai eseguito",
             c && c.errors && c.errors.length ? h("details", null, h("summary", null, c.errors.length + " errori"), h("ul", { class: "plain tiny" }, c.errors.map(function (e) { return h("li", null, (e.symbol || e.id || "") + ": " + e.error); }))) : null));
       }));
-      var advanced = [more("Stato degli aggiornamenti", stTable), more("Affidabilità delle previsioni", trackSection()), more("Quali dati funzionano", factorsSection()), more("Consumo AI", aiUsageSection())];
+      var advanced = [more("Stato degli aggiornamenti", stTable), more("Affidabilità delle previsioni", trackSection()), more("Su cosa si basano le previsioni", factorsSection()), more("Consumo AI", aiUsageSection())];
       advanced.push(more("Fonti e limiti", h("ul", { class: "plain small" },
         h("li", null, "Prezzi: Yahoo Finance tramite la libreria non ufficiale yfinance. Dati ritardati, mai tempo reale; possibili buchi o errori."),
         h("li", null, "Notizie: Google News (per le azioni il nome della società; per gli ETF l'indice, il mercato e le principali partecipazioni) e i comunicati di BCE e Fed. Nessuno scraping, nessun aggiramento di paywall."),
